@@ -1,0 +1,35 @@
+node_modules/
+dist/
+build/
+.next/
+target/
+__pycache__/
+venv/
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+
+# AI assistant files (kept local only)
+AGENTS.md
+
+# Python / virtual environments
+.venv/
+env/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Django local stuff
+db.sqlite3
+db.sqlite3-journal
+staticfiles/
+media/
+
+# Editors and OS junk
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
