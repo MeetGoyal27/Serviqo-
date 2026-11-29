@@ -5,14 +5,16 @@ flow through this module so rules are never duplicated or bypassed in views.
 """
 
 from dataclasses import dataclass
+from datetime import timedelta, timezone as dt_timezone
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Case, IntegerField, Q, Value, When
+from django.db.models import Case, Count, IntegerField, Q, Value, When
 from django.utils import timezone
 
 from tickets.constants import (
     ALLOWED_STATUS_TRANSITIONS,
     CSV_FORMULA_PREFIXES,
+    DASHBOARD_HISTORY_WEEKS,
     REOPEN_WINDOW,
     SLA_TARGETS,
     SLA_WARNING_REMAINING_RATIO,
@@ -607,3 +609,140 @@ def sanitize_csv_cell(value):
     if text and text[0] in CSV_FORMULA_PREFIXES:
         return "'" + text
     return text
+
+
+# ---------------------------------------------------------------------------
+# Dashboard Metrics & SLA Alerts
+# ---------------------------------------------------------------------------
+
+
+def _utc_week_start(dt):
+    """Return Monday 00:00:00 UTC for the week containing dt."""
+    utc_dt = (
+        dt.astimezone(dt_timezone.utc)
+        if timezone.is_aware(dt)
+        else timezone.make_aware(dt, dt_timezone.utc)
+    )
+    monday = utc_dt - timedelta(days=utc_dt.weekday())
+    return monday.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def get_sla_alert_rows(user, now=None):
+    """Return active tickets needing an SLA alert, sorted by severity."""
+    if now is None:
+        now = timezone.now()
+
+    active_tickets = list(
+        visible_tickets_qs(user)
+        .filter(status__in=TicketStatus.ACTIVE_STATUSES)
+        .select_related("primary_assignee")
+    )
+    if not active_tickets:
+        return []
+
+    ack_pairs = set(
+        SLAAcknowledgement.objects.filter(
+            ticket_id__in=[t.id for t in active_tickets]
+        ).values_list("ticket_id", "sla_cycle")
+    )
+
+    rows = []
+    for ticket in active_tickets:
+        sla = compute_sla_state(ticket, now=now, acknowledged_cycles=ack_pairs)
+        if sla.needs_alert:
+            rows.append({"ticket": ticket, "sla": sla})
+
+    # Breached first, then least remaining time.
+    rows.sort(key=lambda r: (0 if r["sla"].is_breached else 1, r["sla"].remaining_seconds))
+    return rows
+
+
+def get_dashboard_metrics(user, now=None):
+    """Compute real persisted dashboard counts, breakdowns, and 8-week chart data."""
+    if now is None:
+        now = timezone.now()
+
+    base_qs = visible_tickets_qs(user)
+    week_start = _utc_week_start(now)
+
+    open_count = base_qs.filter(status=TicketStatus.OPEN).count()
+    pending_count = base_qs.filter(status=TicketStatus.PENDING).count()
+    resolved_this_week_count = base_qs.filter(
+        resolved_at__isnull=False,
+        resolved_at__gte=week_start,
+    ).count()
+
+    # Breached count across active tickets
+    active_tickets = list(
+        base_qs.filter(status__in=TicketStatus.ACTIVE_STATUSES).only(
+            "id",
+            "priority",
+            "status",
+            "is_archived",
+            "sla_cycle",
+            "sla_started_at",
+            "pending_started_at",
+            "total_pending_seconds",
+            "resolved_at",
+            "closed_at",
+        )
+    )
+    breached_count = sum(1 for t in active_tickets if compute_sla_state(t, now=now).is_breached)
+
+    # Breakdown by status
+    status_counts_raw = dict(
+        base_qs.values_list("status").annotate(total=Count("id"))
+    )
+    total_tickets = sum(status_counts_raw.values())
+    status_breakdown = [
+        {
+            "code": code,
+            "label": label,
+            "count": status_counts_raw.get(code, 0),
+            "pct": int((status_counts_raw.get(code, 0) / total_tickets) * 100) if total_tickets else 0,
+        }
+        for code, label in TicketStatus.CHOICES
+    ]
+
+    # Breakdown by agent
+    agent_breakdown = list(
+        base_qs.values("primary_assignee__id", "primary_assignee__full_name")
+        .annotate(total=Count("id"))
+        .order_by("-total", "primary_assignee__full_name")
+    )
+
+    # Tickets resolved per week over the last 8 weeks (oldest -> newest)
+    earliest_week = week_start - timedelta(weeks=DASHBOARD_HISTORY_WEEKS - 1)
+    resolved_dates = list(
+        base_qs.filter(resolved_at__isnull=False, resolved_at__gte=earliest_week)
+        .values_list("resolved_at", flat=True)
+    )
+    week_buckets = {}
+    for i in range(DASHBOARD_HISTORY_WEEKS):
+        ws = earliest_week + timedelta(weeks=i)
+        week_buckets[ws] = 0
+    for dt in resolved_dates:
+        ws = _utc_week_start(dt)
+        if ws in week_buckets:
+            week_buckets[ws] += 1
+
+    max_weekly = max(week_buckets.values(), default=0)
+    weekly_resolved = [
+        {
+            "week_label": ws.strftime("%b %d"),
+            "count": count,
+            "pct": int((count / max_weekly) * 100) if max_weekly else 0,
+        }
+        for ws, count in week_buckets.items()
+    ]
+
+    return {
+        "total_tickets": total_tickets,
+        "open_count": open_count,
+        "pending_count": pending_count,
+        "resolved_this_week_count": resolved_this_week_count,
+        "breached_count": breached_count,
+        "status_breakdown": status_breakdown,
+        "agent_breakdown": agent_breakdown,
+        "weekly_resolved": weekly_resolved,
+    }

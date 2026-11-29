@@ -489,3 +489,137 @@ class QueueAndViewTests(TestCase):
         )
         created.refresh_from_db()
         self.assertEqual(created.status, TicketStatus.OPEN)
+
+
+class DashboardAndAlertsTests(TestCase):
+    def setUp(self):
+        self.now = timezone.now()
+        self.supervisor = User.objects.create_user(
+            email="sup@serviqo.local",
+            password="Password123!",
+            full_name="Sam Supervisor",
+            role=Role.SUPERVISOR,
+        )
+        self.agent1 = User.objects.create_user(
+            email="agent1@serviqo.local",
+            password="Password123!",
+            full_name="Alex Agent",
+            role=Role.AGENT,
+        )
+        self.agent2 = User.objects.create_user(
+            email="agent2@serviqo.local",
+            password="Password123!",
+            full_name="Blake Agent",
+            role=Role.AGENT,
+        )
+
+        # Breached Urgent ticket assigned to agent1 (agent2 is collaborator)
+        self.t_breached = create_ticket(
+            actor=self.supervisor,
+            subject="Gateway 502 error",
+            description="Outage in EU",
+            requester_name="Dana",
+            requester_email="dana@example.com",
+            priority=TicketPriority.URGENT,
+            category=TicketCategory.BUG,
+            primary_assignee=self.agent1,
+            now=self.now - timedelta(hours=2),
+        )
+        change_ticket_status(
+            ticket=self.t_breached,
+            actor=self.agent1,
+            new_status=TicketStatus.OPEN,
+            now=self.now - timedelta(hours=1, minutes=50),
+        )
+        add_collaborator(ticket=self.t_breached, actor=self.supervisor, collaborator_user=self.agent2)
+
+        # Pending ticket assigned to agent2
+        self.t_pending = create_ticket(
+            actor=self.supervisor,
+            subject="Need VAT ID",
+            description="Waiting for customer reply",
+            requester_name="Lukas",
+            requester_email="lukas@example.com",
+            priority=TicketPriority.MEDIUM,
+            category=TicketCategory.BILLING,
+            primary_assignee=self.agent2,
+            now=self.now - timedelta(hours=3),
+        )
+        change_ticket_status(
+            ticket=self.t_pending,
+            actor=self.agent2,
+            new_status=TicketStatus.OPEN,
+            now=self.now - timedelta(hours=2, minutes=50),
+        )
+        change_ticket_status(
+            ticket=self.t_pending,
+            actor=self.agent2,
+            new_status=TicketStatus.PENDING,
+            now=self.now - timedelta(hours=2),
+        )
+
+        # Resolved this week ticket assigned to agent1
+        self.t_resolved = create_ticket(
+            actor=self.supervisor,
+            subject="Reset MFA",
+            description="User locked out",
+            requester_name="Pat",
+            requester_email="pat@example.com",
+            priority=TicketPriority.LOW,
+            category=TicketCategory.ACCOUNT,
+            primary_assignee=self.agent1,
+            now=self.now - timedelta(hours=4),
+        )
+        change_ticket_status(
+            ticket=self.t_resolved,
+            actor=self.agent1,
+            new_status=TicketStatus.OPEN,
+            now=self.now - timedelta(hours=3, minutes=50),
+        )
+        change_ticket_status(
+            ticket=self.t_resolved,
+            actor=self.agent1,
+            new_status=TicketStatus.RESOLVED,
+            now=self.now - timedelta(minutes=30),
+        )
+
+    def test_dashboard_metrics_respect_role_visibility(self):
+        self.client.force_login(self.supervisor)
+        resp = self.client.get(reverse("dashboard"))
+        self.assertEqual(resp.status_code, 200)
+        m = resp.context["metrics"]
+        self.assertEqual(m["open_count"], 1)
+        self.assertEqual(m["pending_count"], 1)
+        self.assertEqual(m["resolved_this_week_count"], 1)
+        self.assertEqual(m["breached_count"], 1)
+        self.assertEqual(len(m["weekly_resolved"]), 8)
+
+        # Agent1 only sees t_breached and t_resolved (not t_pending assigned to agent2)
+        self.client.force_login(self.agent1)
+        resp_agent = self.client.get(reverse("dashboard"))
+        m_agent = resp_agent.context["metrics"]
+        self.assertEqual(m_agent["open_count"], 1)
+        self.assertEqual(m_agent["pending_count"], 0)
+        self.assertEqual(m_agent["resolved_this_week_count"], 1)
+
+    def test_sla_alerts_page_and_acknowledgement_permissions(self):
+        # Collaborator (agent2) sees the alert in /alerts/ but cannot acknowledge it
+        self.client.force_login(self.agent2)
+        resp = self.client.get(reverse("sla_alerts"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Gateway 502 error")
+        self.assertEqual(resp.context["nav_alert_count"], 1)
+
+        ack_resp = self.client.post(
+            reverse("acknowledge_alert", args=[self.t_breached.id]), follow=True
+        )
+        self.assertContains(ack_resp, "only acknowledge SLA alerts for tickets assigned to you")
+        self.assertEqual(ack_resp.context["nav_alert_count"], 1)
+
+        # Primary assignee (agent1) can acknowledge and clear it
+        self.client.force_login(self.agent1)
+        ack_ok = self.client.post(
+            reverse("acknowledge_alert", args=[self.t_breached.id]), follow=True
+        )
+        self.assertContains(ack_ok, "SLA alert acknowledged")
+        self.assertEqual(ack_ok.context["nav_alert_count"], 0)

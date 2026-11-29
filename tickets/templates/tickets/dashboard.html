@@ -2,11 +2,105 @@
 {% block title %}Dashboard{% endblock %}
 
 {% block content %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:1.25rem;">
+    <div>
+        <h1 style="margin:0;">Dashboard</h1>
+        <p style="margin:0.25rem 0 0; color:var(--muted); font-size:0.9rem;">
+            {% if user.is_supervisor %}
+                Queue overview across all active tickets
+            {% else %}
+                Overview of tickets assigned to you or where you collaborate
+            {% endif %}
+        </p>
+    </div>
+    <div style="display:flex; gap:0.5rem;">
+        <a href="{% url 'ticket_queue' %}" class="btn btn-outline">Open Queue</a>
+        <a href="{% url 'ticket_create' %}" class="btn btn-primary">+ New Ticket</a>
+    </div>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:1rem; margin-bottom:1.25rem;">
+    <div class="card">
+        <div style="font-size:0.8rem; text-transform:uppercase; color:var(--muted); font-weight:600;">Open Tickets</div>
+        <div style="font-size:2rem; font-weight:700; margin-top:0.25rem;">{{ metrics.open_count }}</div>
+        <a href="{% url 'ticket_queue' %}?status=OPEN" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">View open &rarr;</a>
+    </div>
+    <div class="card">
+        <div style="font-size:0.8rem; text-transform:uppercase; color:var(--muted); font-weight:600;">Pending on Customer</div>
+        <div style="font-size:2rem; font-weight:700; margin-top:0.25rem;">{{ metrics.pending_count }}</div>
+        <a href="{% url 'ticket_queue' %}?status=PENDING" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">View pending &rarr;</a>
+    </div>
+    <div class="card">
+        <div style="font-size:0.8rem; text-transform:uppercase; color:var(--muted); font-weight:600;">Resolved This Week</div>
+        <div style="font-size:2rem; font-weight:700; margin-top:0.25rem; color:var(--success);">{{ metrics.resolved_this_week_count }}</div>
+        <span style="font-size:0.8rem; color:var(--muted);">Since Monday 00:00 UTC</span>
+    </div>
+    <div class="card">
+        <div style="font-size:0.8rem; text-transform:uppercase; color:var(--muted); font-weight:600;">Breaching SLA</div>
+        <div style="font-size:2rem; font-weight:700; margin-top:0.25rem; color:{% if metrics.breached_count %}var(--danger){% else %}var(--text){% endif %};">
+            {{ metrics.breached_count }}
+        </div>
+        <a href="{% url 'sla_alerts' %}" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">Review alerts &rarr;</a>
+    </div>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:1rem; margin-bottom:1.25rem;">
+    <div class="card">
+        <h2 style="margin-top:0; font-size:1.05rem;">Tickets by Status</h2>
+        {% if metrics.total_tickets %}
+            <div style="display:flex; flex-direction:column; gap:0.65rem;">
+                {% for row in metrics.status_breakdown %}
+                <div>
+                    <div style="display:flex; justify-content:space-between; font-size:0.875rem; margin-bottom:0.2rem;">
+                        <span>{{ row.label }}</span>
+                        <strong>{{ row.count }}</strong>
+                    </div>
+                    <div style="height:8px; background:#e2e8f0; border-radius:9999px; overflow:hidden;">
+                        <div style="height:100%; width:{{ row.pct }}%; background:var(--primary);"></div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p style="color:var(--muted); margin:0;">No active tickets yet.</p>
+        {% endif %}
+    </div>
+
+    <div class="card">
+        <h2 style="margin-top:0; font-size:1.05rem;">Tickets by Agent</h2>
+        {% if metrics.agent_breakdown %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>Agent</th>
+                        <th style="text-align:right;">Tickets</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in metrics.agent_breakdown %}
+                    <tr>
+                        <td>{{ row.primary_assignee__full_name }}</td>
+                        <td style="text-align:right; font-weight:600;">{{ row.total }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% else %}
+            <p style="color:var(--muted); margin:0;">No assigned tickets yet.</p>
+        {% endif %}
+    </div>
+</div>
+
 <div class="card">
-    <h1 style="margin-top: 0;">Dashboard</h1>
-    <p style="color: var(--muted);">
-        Signed in as <strong>{{ user.full_name }}</strong> ({{ user.get_role_display }}).
-    </p>
-    <p>Visible tickets in your scope: <strong>{{ ticket_count }}</strong></p>
+    <h2 style="margin-top:0; font-size:1.05rem;">Tickets Resolved per Week (Last 8 Weeks)</h2>
+    <div style="display:grid; grid-template-columns:repeat(8, 1fr); gap:0.75rem; align-items:end; height:180px; padding-top:1.5rem;">
+        {% for wk in metrics.weekly_resolved %}
+        <div style="display:flex; flex-direction:column; align-items:center; height:100%; justify-content:flex-end;">
+            <span style="font-size:0.75rem; font-weight:600; margin-bottom:0.25rem;">{{ wk.count }}</span>
+            <div style="width:100%; max-width:44px; height:{% if wk.pct %}{{ wk.pct }}%{% else %}4px{% endif %}; background:{% if wk.count %}var(--primary){% else %}#e2e8f0{% endif %}; border-radius:4px 4px 0 0;"></div>
+            <span style="font-size:0.72rem; color:var(--muted); margin-top:0.35rem; white-space:nowrap;">{{ wk.week_label }}</span>
+        </div>
+        {% endfor %}
+    </div>
 </div>
 {% endblock %}

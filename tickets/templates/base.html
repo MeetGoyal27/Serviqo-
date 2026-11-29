@@ -188,14 +188,14 @@
             <a href="{% url 'dashboard' %}" class="nav-link">Dashboard</a>
             <a href="{% url 'ticket_queue' %}" class="nav-link">Ticket Queue</a>
             <a href="{% url 'ticket_create' %}" class="nav-link">New Ticket</a>
-            <span class="nav-link" title="Active SLA alerts">
+            <a href="{% url 'sla_alerts' %}" class="nav-link" title="Active SLA alerts">
                 Alerts
                 {% if nav_alert_count %}
                     <span class="badge badge-danger">{{ nav_alert_count }}</span>
                 {% else %}
                     <span class="badge">0</span>
                 {% endif %}
-            </span>
+            </a>
         </div>
         <div class="nav-user">
             <span>{{ user.full_name }}</span>

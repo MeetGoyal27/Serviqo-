@@ -107,3 +107,31 @@ While reviewing `nav_alerts_context`, I checked that it loads `SLAAcknowledgemen
 ### What you corrected
 
 I checked two details before finalizing: first, that priority sorting uses a SQL `Case/When` ranking (`URGENT=1` down to `LOW=4`) rather than alphabetical ordering on the string column; and second, that the CSV export uses the exact same `filter_and_sort_tickets()` helper as the queue and omits internal notes by default.
+
+## 7. Dashboard, SLA alerts page, and demo seed data
+
+### Prompt
+
+> Now let's finish the last two core goals: build the landing dashboard with real persisted numbers (open, pending, resolved this week, breaching SLA, breakdowns by status and agent, and an 8-week resolved-per-week chart), build the `/alerts/` page with one-click acknowledgement, and add a `seed_demo` management command so the app is ready to demo.
+
+### What you got
+
+`get_dashboard_metrics()` and `get_sla_alert_rows()` in `tickets/services.py`, updated `dashboard_view` and `sla_alerts_view` / `acknowledge_alert_view` in `tickets/views.py`, templates for the dashboard and alerts list, the `seed_demo` command creating 3 staff accounts and 14 realistic tickets, and two new integration tests (19 tests total).
+
+### What you corrected
+
+Running the test suite caught an `AttributeError` in `_utc_week_start()`: Django 6.1 removed `django.utils.timezone.utc` in favor of Python's standard `datetime.timezone.utc`. I updated `_utc_week_start()` to use `datetime.timezone.utc` directly and re-ran the full 19-test suite until every test passed.
+
+## 8. Verifying each stage against the brief and test suite
+
+### Prompt
+
+> Before moving from one stage to the next, cross-check what we built against the exact rules in `README.md` (server-side enforcement, partial-success bulk results, CSV injection protection, role-scoped dashboard metrics, and cycle-based SLA alerts) and run the full `manage.py test` and `manage.py check` suite so nothing slips through.
+
+### What you got
+
+An incremental verification loop across all five build stages, growing the test suite from 4 model tests to 19 end-to-end tests covering permissions, transitions, Pending clock pauses, 7-day reopen boundaries, partial-success bulk actions, formula-safe CSV exports, dashboard KPIs, and alert acknowledgements.
+
+### What you corrected
+
+Each test run surfaced real issues early instead of at the end: the `transaction.atomic()` rollback behavior in `TestCase`, SQL `Case/When` ranking for priority sorting instead of alphabetical sorting, and the `datetime.timezone.utc` change in Django 6.1.

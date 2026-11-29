@@ -38,6 +38,8 @@ from tickets.services import (
     compute_sla_state,
     create_ticket,
     filter_and_sort_tickets,
+    get_dashboard_metrics,
+    get_sla_alert_rows,
     reassign_ticket,
     remove_collaborator,
     restore_ticket,
@@ -77,13 +79,32 @@ def logout_view(request):
 
 @login_required
 def dashboard_view(request):
-    """Initial authenticated landing page (full metrics added in Stage 5)."""
-    ticket_count = visible_tickets_qs(request.user).count()
-    return render(
-        request,
-        "tickets/dashboard.html",
-        {"ticket_count": ticket_count},
-    )
+    """Landing dashboard with real persisted KPIs, breakdowns, and 8-week chart."""
+    metrics = get_dashboard_metrics(request.user)
+    return render(request, "tickets/dashboard.html", {"metrics": metrics})
+
+
+@login_required
+def sla_alerts_view(request):
+    """List active tickets that are breached or in their warning window."""
+    alert_rows = get_sla_alert_rows(request.user)
+    for row in alert_rows:
+        row["can_ack"] = can_acknowledge_alert(request.user, row["ticket"])
+    return render(request, "tickets/alerts.html", {"alert_rows": alert_rows})
+
+
+@require_POST
+@login_required
+def acknowledge_alert_view(request, pk):
+    ticket = get_object_or_404(Ticket, pk=pk)
+    if not can_view_ticket(request.user, ticket):
+        return render(request, "403.html", status=403)
+    try:
+        acknowledge_sla_alert(ticket=ticket, actor=request.user)
+        messages.success(request, f"SLA alert acknowledged for Ticket #{ticket.id}.")
+    except (BusinessRuleError, PermissionDenied) as exc:
+        messages.error(request, str(exc))
+    return redirect("sla_alerts")
 
 
 @login_required

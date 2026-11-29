@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}SLA Alerts{% endblock %}
+
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:1rem;">
+    <div>
+        <h1 style="margin:0;">SLA Alerts</h1>
+        <p style="margin:0.25rem 0 0; color:var(--muted); font-size:0.9rem;">
+            Active tickets that have breached their SLA target or are within the 20% warning window.
+        </p>
+    </div>
+    <a href="{% url 'ticket_queue' %}" class="btn btn-outline">Back to Queue</a>
+</div>
+
+<div class="card" style="padding:0;">
+    {% if alert_rows %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Ticket</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Assignee</th>
+                    <th>SLA State</th>
+                    <th>Cycle</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in alert_rows %}
+                {% with t=row.ticket sla=row.sla %}
+                <tr>
+                    <td>
+                        <a href="{% url 'ticket_detail' t.id %}" style="font-weight:600; color:var(--primary); text-decoration:none;">
+                            #{{ t.id }} {{ t.subject }}
+                        </a>
+                    </td>
+                    <td>
+                        <span class="badge {% if t.priority == 'URGENT' %}badge-danger{% elif t.priority == 'HIGH' %}badge-warning{% else %}badge-muted{% endif %}">
+                            {{ t.get_priority_display }}
+                        </span>
+                    </td>
+                    <td><span class="badge badge-muted">{{ t.get_status_display }}</span></td>
+                    <td>{{ t.primary_assignee.full_name }}</td>
+                    <td>
+                        <span class="badge {% if sla.is_breached %}badge-danger{% else %}badge-warning{% endif %}">
+                            {{ sla.status }}
+                        </span>
+                    </td>
+                    <td>Cycle {{ t.sla_cycle }}</td>
+                    <td>
+                        {% if row.can_ack %}
+                        <form method="post" action="{% url 'acknowledge_alert' t.id %}" style="margin:0;">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-outline btn-sm">Acknowledge</button>
+                        </form>
+                        {% else %}
+                        <span style="font-size:0.8rem; color:var(--muted);">Assigned to {{ t.primary_assignee.full_name }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endwith %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div style="padding:2rem; text-align:center; color:var(--muted);">
+        No unacknowledged SLA alerts right now.
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
