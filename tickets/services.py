@@ -7,17 +7,19 @@ flow through this module so rules are never duplicated or bypassed in views.
 from dataclasses import dataclass
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.utils import timezone
 
 from tickets.constants import (
     ALLOWED_STATUS_TRANSITIONS,
+    CSV_FORMULA_PREFIXES,
     REOPEN_WINDOW,
     SLA_TARGETS,
     SLA_WARNING_REMAINING_RATIO,
     SUPERVISOR_ONLY_TARGET_STATUSES,
     HistoryEventType,
     ReplyKind,
+    TicketPriority,
     TicketStatus,
 )
 from tickets.models import (
@@ -511,3 +513,97 @@ def acknowledge_sla_alert(*, ticket, actor, now=None):
         new_value=f"Cycle {ticket.sla_cycle} ({sla.status})",
     )
     return ack
+
+
+# ---------------------------------------------------------------------------
+# Queue Search, Filtering, Sorting & CSV Safety
+# ---------------------------------------------------------------------------
+
+
+def filter_and_sort_tickets(user, params):
+    """Build a server-side filtered and sorted Ticket queryset from query params.
+
+    Returns (queryset, normalized_filters_dict).
+    """
+    include_archived = user.is_supervisor and params.get("archived") == "1"
+    qs = visible_tickets_qs(user, include_archived=include_archived).select_related(
+        "primary_assignee", "created_by"
+    ).prefetch_related("collaborators")
+
+    if include_archived:
+        qs = qs.filter(is_archived=True)
+
+    q = (params.get("q") or "").strip()
+    if q:
+        qs = qs.filter(Q(subject__icontains=q) | Q(description__icontains=q))
+
+    status = (params.get("status") or "").strip()
+    valid_statuses = {choice[0] for choice in TicketStatus.CHOICES}
+    if status in valid_statuses:
+        qs = qs.filter(status=status)
+    else:
+        status = ""
+
+    priority = (params.get("priority") or "").strip()
+    valid_priorities = {choice[0] for choice in TicketPriority.CHOICES}
+    if priority in valid_priorities:
+        qs = qs.filter(priority=priority)
+    else:
+        priority = ""
+
+    category = (params.get("category") or "").strip()
+    from tickets.constants import TicketCategory  # local import avoids circularity
+
+    valid_categories = {choice[0] for choice in TicketCategory.CHOICES}
+    if category in valid_categories:
+        qs = qs.filter(category=category)
+    else:
+        category = ""
+
+    assignee = (params.get("assignee") or "").strip()
+    if assignee.isdigit():
+        qs = qs.filter(primary_assignee_id=int(assignee))
+    else:
+        assignee = ""
+
+    sort = (params.get("sort") or "-updated").strip()
+    priority_rank = Case(
+        When(priority=TicketPriority.URGENT, then=Value(1)),
+        When(priority=TicketPriority.HIGH, then=Value(2)),
+        When(priority=TicketPriority.MEDIUM, then=Value(3)),
+        When(priority=TicketPriority.LOW, then=Value(4)),
+        default=Value(5),
+        output_field=IntegerField(),
+    )
+    sort_map = {
+        "-updated": ("-updated_at", "-id"),
+        "updated": ("updated_at", "id"),
+        "-created": ("-created_at", "-id"),
+        "created": ("created_at", "id"),
+        "priority": ("priority_rank", "-updated_at"),
+        "-priority": ("-priority_rank", "-updated_at"),
+    }
+    if sort not in sort_map:
+        sort = "-updated"
+    if "priority" in sort:
+        qs = qs.annotate(priority_rank=priority_rank)
+    qs = qs.order_by(*sort_map[sort])
+
+    normalized = {
+        "q": q,
+        "status": status,
+        "priority": priority,
+        "category": category,
+        "assignee": assignee,
+        "sort": sort,
+        "archived": "1" if include_archived else "",
+    }
+    return qs, normalized
+
+
+def sanitize_csv_cell(value):
+    """Neutralize spreadsheet formula injection (CWE-1236) on CSV string values."""
+    text = "" if value is None else str(value)
+    if text and text[0] in CSV_FORMULA_PREFIXES:
+        return "'" + text
+    return text

@@ -93,3 +93,17 @@ The first test run failed on `test_sla_acknowledgement_unique_per_cycle`. Becaus
 ### What you corrected
 
 While reviewing `nav_alerts_context`, I checked that it loads `SLAAcknowledgement` records in a single query instead of querying inside the loop per ticket (to avoid an N+1 query on every page load). I also double-checked the reopen path in `change_ticket_status()` to confirm that reopening a `Closed` ticket resets the cycle clock and increments `sla_cycle` so a previous acknowledgement never hides a new breach.
+
+## 6. Ticket queue, detail workflows, bulk actions, and CSV export
+
+### Prompt
+
+> Build the ticket queue and detail views on top of `tickets/services.py`: server-side search, filtering, sorting, and pagination; bulk reassign and bulk close with per-ticket success or refusal messages; CSV export matching the active filters with formula-injection protection; and the ticket create, edit, reply, collaborator, archive, and audit timeline pages.
+
+### What you got
+
+`filter_and_sort_tickets()` and `sanitize_csv_cell()` in `tickets/services.py`, the queue, CSV export, bulk action, create, edit, and detail views in `tickets/views.py`, responsive templates (`queue.html`, `ticket_detail.html`, `ticket_form.html`, `403.html`), and five new integration tests covering queue filtering, 403 enforcement, partial-success bulk close, CSV injection safety, and customer-reply resume (17 tests total passing).
+
+### What you corrected
+
+I checked two details before finalizing: first, that priority sorting uses a SQL `Case/When` ranking (`URGENT=1` down to `LOW=4`) rather than alphabetical ordering on the string column; and second, that the CSV export uses the exact same `filter_and_sort_tickets()` helper as the queue and omits internal notes by default.

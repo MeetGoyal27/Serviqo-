@@ -350,3 +350,142 @@ class ServiceLayerTests(TestCase):
 
         restore_ticket(ticket=self.ticket, actor=self.supervisor)
         self.assertIn(self.ticket, visible_tickets_qs(self.supervisor))
+
+
+class QueueAndViewTests(TestCase):
+    def setUp(self):
+        self.supervisor = User.objects.create_user(
+            email="sup@serviqo.local",
+            password="Password123!",
+            full_name="Sam Supervisor",
+            role=Role.SUPERVISOR,
+        )
+        self.agent1 = User.objects.create_user(
+            email="agent1@serviqo.local",
+            password="Password123!",
+            full_name="Alex Agent",
+            role=Role.AGENT,
+        )
+        self.agent2 = User.objects.create_user(
+            email="agent2@serviqo.local",
+            password="Password123!",
+            full_name="Blake Agent",
+            role=Role.AGENT,
+        )
+
+        self.t_open = create_ticket(
+            actor=self.supervisor,
+            subject="=HYPERLINK(\"http://evil.example\") Billing glitch",
+            description="Double charged on monthly invoice.",
+            requester_name="Chris Buyer",
+            requester_email="chris@example.com",
+            priority=TicketPriority.URGENT,
+            category=TicketCategory.BILLING,
+            primary_assignee=self.agent1,
+        )
+        change_ticket_status(
+            ticket=self.t_open,
+            actor=self.supervisor,
+            new_status=TicketStatus.OPEN,
+        )
+
+        self.t_new = create_ticket(
+            actor=self.supervisor,
+            subject="Export CSV slow",
+            description="Takes 20 seconds for large account.",
+            requester_name="Pat Admin",
+            requester_email="pat@example.com",
+            priority=TicketPriority.LOW,
+            category=TicketCategory.BUG,
+            primary_assignee=self.agent2,
+        )
+
+    def test_queue_search_filter_sort_and_visibility(self):
+        self.client.force_login(self.supervisor)
+        resp = self.client.get(reverse("ticket_queue"), {"q": "invoice", "sort": "priority"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_matches"], 1)
+        self.assertContains(resp, "Billing glitch")
+        self.assertNotContains(resp, "Export CSV slow")
+
+        # Agent1 only sees t_open, not t_new assigned to agent2
+        self.client.force_login(self.agent1)
+        resp = self.client.get(reverse("ticket_queue"))
+        self.assertEqual(resp.context["total_matches"], 1)
+        self.assertContains(resp, "Billing glitch")
+        self.assertNotContains(resp, "Export CSV slow")
+
+    def test_unauthorized_agent_gets_403_on_detail_and_edit(self):
+        self.client.force_login(self.agent1)
+        self.assertEqual(
+            self.client.get(reverse("ticket_detail", args=[self.t_new.id])).status_code, 403
+        )
+        self.assertEqual(
+            self.client.get(reverse("ticket_edit", args=[self.t_new.id])).status_code, 403
+        )
+
+    def test_bulk_close_partial_success_and_per_ticket_reasons(self):
+        self.client.force_login(self.supervisor)
+        resp = self.client.post(
+            reverse("ticket_bulk_action"),
+            {
+                "action": "close",
+                "ticket_ids": [str(self.t_open.id), str(self.t_new.id)],
+                "next": reverse("ticket_queue"),
+            },
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.t_open.refresh_from_db()
+        self.t_new.refresh_from_db()
+        self.assertEqual(self.t_open.status, TicketStatus.CLOSED)
+        self.assertEqual(self.t_new.status, TicketStatus.NEW)
+        self.assertContains(resp, "Closed.")
+        self.assertContains(resp, "Refused: Cannot transition from NEW to CLOSED.")
+
+    def test_csv_export_filters_and_formula_injection_safety(self):
+        self.client.force_login(self.agent1)
+        resp = self.client.get(reverse("ticket_export_csv"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "text/csv; charset=utf-8")
+        body = resp.content.decode("utf-8")
+        # Agent1 only sees t_open, and leading '=' is prefixed with single quote
+        self.assertIn("'=HYPERLINK(", body)
+        self.assertNotIn("Export CSV slow", body)
+
+    def test_ticket_create_and_detail_reply_flow(self):
+        self.client.force_login(self.agent1)
+        resp = self.client.post(
+            reverse("ticket_create"),
+            {
+                "subject": "Password reset email missing",
+                "description": "User did not receive reset link.",
+                "requester_name": "Morgan Lee",
+                "requester_email": "morgan@example.com",
+                "priority": TicketPriority.HIGH,
+                "category": TicketCategory.ACCOUNT,
+            },
+        )
+        created = Ticket.objects.get(subject="Password reset email missing")
+        self.assertRedirects(resp, reverse("ticket_detail", args=[created.id]))
+        self.assertEqual(created.primary_assignee, self.agent1)
+
+        # Move to Open, then Pending, then post Customer Reply via detail view
+        self.client.post(
+            reverse("ticket_detail", args=[created.id]),
+            {"action": "status", "new_status": TicketStatus.OPEN},
+        )
+        self.client.post(
+            reverse("ticket_detail", args=[created.id]),
+            {"action": "status", "new_status": TicketStatus.PENDING},
+        )
+        self.client.post(
+            reverse("ticket_detail", args=[created.id]),
+            {
+                "action": "reply",
+                "kind": ReplyKind.CUSTOMER,
+                "body": "Found it in spam, still gives expired error.",
+            },
+        )
+        created.refresh_from_db()
+        self.assertEqual(created.status, TicketStatus.OPEN)

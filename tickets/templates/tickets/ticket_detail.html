@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Ticket #{{ ticket.id }} - {{ ticket.subject }}{% endblock %}
+
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:1rem; margin-bottom:1rem;">
+    <div>
+        <a href="{% url 'ticket_queue' %}" style="font-size:0.875rem; color:var(--muted); text-decoration:none;">&larr; Back to Queue</a>
+        <h1 style="margin:0.25rem 0 0;">#{{ ticket.id }} {{ ticket.subject }}</h1>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.5rem;">
+            <span class="badge badge-muted">{{ ticket.get_status_display }}</span>
+            <span class="badge {% if ticket.priority == 'URGENT' %}badge-danger{% elif ticket.priority == 'HIGH' %}badge-warning{% else %}badge-muted{% endif %}">
+                {{ ticket.get_priority_display }}
+            </span>
+            <span class="badge badge-muted">{{ ticket.get_category_display }}</span>
+            <span class="badge {% if sla.status == 'BREACHED' %}badge-danger{% elif sla.status == 'WARNING' %}badge-warning{% elif sla.status == 'MET' %}badge-success{% else %}badge-muted{% endif %}">
+                SLA: {{ sla.status }} (Cycle {{ ticket.sla_cycle }})
+            </span>
+            {% if ticket.is_archived %}
+                <span class="badge badge-danger">Archived</span>
+            {% endif %}
+        </div>
+    </div>
+
+    <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+        {% if can_edit %}
+            <a href="{% url 'ticket_edit' ticket.id %}" class="btn btn-outline btn-sm">Edit</a>
+        {% endif %}
+        {% if can_ack_alert and sla.needs_alert %}
+            <form method="post" style="margin:0;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="acknowledge_alert">
+                <button type="submit" class="btn btn-outline btn-sm">Acknowledge Alert</button>
+            </form>
+        {% endif %}
+        {% if can_archive %}
+            <form method="post" style="margin:0;">
+                {% csrf_token %}
+                {% if ticket.is_archived %}
+                    <input type="hidden" name="action" value="restore">
+                    <button type="submit" class="btn btn-primary btn-sm">Restore</button>
+                {% else %}
+                    <input type="hidden" name="action" value="archive">
+                    <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Archive this ticket?');">Archive</button>
+                {% endif %}
+            </form>
+        {% endif %}
+    </div>
+</div>
+
+<div style="display:grid; grid-template-columns:2fr 1fr; gap:1rem; align-items:start;">
+    <div style="display:flex; flex-direction:column; gap:1rem;">
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.1rem;">Description</h2>
+            <p style="white-space:pre-wrap; margin:0;">{{ ticket.description }}</p>
+        </div>
+
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.1rem;">Replies ({{ replies|length }})</h2>
+            {% if replies %}
+                <div style="display:flex; flex-direction:column; gap:0.75rem; margin-bottom:1.25rem;">
+                    {% for reply in replies %}
+                    <div style="padding:0.85rem; border-radius:6px; border:1px solid var(--border); background:{% if reply.kind == 'AGENT_INTERNAL' %}#fffbeb{% elif reply.kind == 'CUSTOMER' %}#f0f9ff{% else %}#ffffff{% endif %};">
+                        <div style="display:flex; justify-content:space-between; gap:0.5rem; flex-wrap:wrap; font-size:0.8rem; margin-bottom:0.4rem;">
+                            <div>
+                                <strong>{{ reply.author.full_name }}</strong>
+                                <span class="badge {% if reply.kind == 'AGENT_INTERNAL' %}badge-warning{% elif reply.kind == 'CUSTOMER' %}badge-success{% else %}badge-muted{% endif %}">
+                                    {{ reply.get_kind_display }}
+                                </span>
+                            </div>
+                            <span style="color:var(--muted);">{{ reply.created_at|date:"Y-m-d H:i" }} UTC</span>
+                        </div>
+                        <div style="white-space:pre-wrap;">{{ reply.body }}</div>
+                    </div>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <p style="color:var(--muted);">No replies yet.</p>
+            {% endif %}
+
+            {% if can_edit %}
+            <form method="post" style="border-top:1px solid var(--border); padding-top:1rem;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="reply">
+                <div class="form-group">
+                    <label for="{{ reply_form.kind.id_for_label }}">Reply Type</label>
+                    {{ reply_form.kind }}
+                </div>
+                <div class="form-group">
+                    <label for="{{ reply_form.body.id_for_label }}">{{ reply_form.body.label }}</label>
+                    {{ reply_form.body }}
+                </div>
+                <button type="submit" class="btn btn-primary">Post Reply</button>
+            </form>
+            {% endif %}
+        </div>
+
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.1rem;">Immutable Audit History</h2>
+            <div style="display:flex; flex-direction:column; gap:0.5rem; font-size:0.875rem;">
+                {% for h in history_entries %}
+                <div style="padding:0.5rem 0; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
+                    <div>
+                        <strong>{{ h.get_event_type_display }}</strong> by {{ h.actor.full_name }}
+                        {% if h.old_value or h.new_value %}
+                            <span style="color:var(--muted);">
+                                ({% if h.old_value %}{{ h.old_value }} &rarr; {% endif %}{{ h.new_value }})
+                            </span>
+                        {% endif %}
+                        {% if h.note %}
+                            <div style="color:var(--muted); font-size:0.8rem;">{{ h.note }}</div>
+                        {% endif %}
+                    </div>
+                    <span style="color:var(--muted); white-space:nowrap;">{{ h.created_at|date:"Y-m-d H:i" }} UTC</span>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <div style="display:flex; flex-direction:column; gap:1rem;">
+        <div class="card">
+            <h3 style="margin-top:0; font-size:1rem;">Details</h3>
+            <dl style="margin:0; font-size:0.875rem; display:grid; grid-template-columns:auto 1fr; gap:0.4rem 0.75rem;">
+                <dt style="color:var(--muted);">Requester</dt>
+                <dd style="margin:0;">{{ ticket.requester_name }}<br><span style="color:var(--muted);">{{ ticket.requester_email }}</span></dd>
+                <dt style="color:var(--muted);">Assignee</dt>
+                <dd style="margin:0;">{{ ticket.primary_assignee.full_name }}</dd>
+                <dt style="color:var(--muted);">Created</dt>
+                <dd style="margin:0;">{{ ticket.created_at|date:"Y-m-d H:i" }} UTC</dd>
+                <dt style="color:var(--muted);">Active SLA</dt>
+                <dd style="margin:0;">{{ sla.active_seconds }}s / {{ sla.target_seconds }}s</dd>
+            </dl>
+        </div>
+
+        {% if allowed_next and can_edit %}
+        <div class="card">
+            <h3 style="margin-top:0; font-size:1rem;">Move Status</h3>
+            <div style="display:flex; flex-wrap:wrap; gap:0.5rem;">
+                {% for code, label in allowed_next %}
+                <form method="post" style="margin:0;">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="status">
+                    <input type="hidden" name="new_status" value="{{ code }}">
+                    <button type="submit" class="btn btn-outline btn-sm">Move to {{ label }}</button>
+                </form>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if can_reassign %}
+        <div class="card">
+            <h3 style="margin-top:0; font-size:1rem;">Reassign Primary</h3>
+            <form method="post" style="display:flex; gap:0.5rem;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="reassign">
+                <select name="new_assignee" class="form-input">
+                    {% for u in staff_users %}
+                        <option value="{{ u.id }}" {% if u.id == ticket.primary_assignee_id %}selected{% endif %}>
+                            {{ u.full_name }}
+                        </option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-outline btn-sm">Assign</button>
+            </form>
+        </div>
+        {% endif %}
+
+        <div class="card">
+            <h3 style="margin-top:0; font-size:1rem;">Collaborators</h3>
+            {% if collaborators %}
+                <ul style="list-style:none; padding:0; margin:0 0 0.75rem; display:flex; flex-direction:column; gap:0.4rem;">
+                    {% for c in collaborators %}
+                    <li style="display:flex; justify-content:space-between; align-items:center; font-size:0.875rem;">
+                        <span>{{ c.full_name }}</span>
+                        {% if can_manage_collabs %}
+                        <form method="post" style="margin:0;">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="remove_collaborator">
+                            <input type="hidden" name="collaborator_id" value="{{ c.id }}">
+                            <button type="submit" class="btn btn-outline btn-sm">Remove</button>
+                        </form>
+                        {% endif %}
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p style="color:var(--muted); font-size:0.875rem; margin-top:0;">No collaborators.</p>
+            {% endif %}
+
+            {% if can_manage_collabs and available_collaborators %}
+            <form method="post" style="display:flex; gap:0.5rem;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="add_collaborator">
+                <select name="collaborator_id" class="form-input">
+                    {% for u in available_collaborators %}
+                        <option value="{{ u.id }}">{{ u.full_name }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-outline btn-sm">Add</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}

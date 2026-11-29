@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+{% block title %}Ticket Queue{% endblock %}
+
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:1rem;">
+    <div>
+        <h1 style="margin:0;">Ticket Queue</h1>
+        <p style="margin:0.25rem 0 0; color:var(--muted); font-size:0.9rem;">
+            Showing <strong>{{ total_matches }}</strong> matching ticket{{ total_matches|pluralize }}
+            {% if filters.archived %} (Archived){% endif %}
+        </p>
+    </div>
+    <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+        <a href="{% url 'ticket_export_csv' %}{% if filter_query_string %}?{{ filter_query_string }}{% endif %}" class="btn btn-outline">
+            Export CSV
+        </a>
+        <a href="{% url 'ticket_create' %}" class="btn btn-primary">+ New Ticket</a>
+    </div>
+</div>
+
+{% if bulk_results %}
+<div class="card" style="margin-bottom:1rem; border-left:4px solid var(--primary);">
+    <h3 style="margin-top:0; font-size:1rem;">Bulk Action Results</h3>
+    <ul style="margin:0; padding-left:1.25rem; font-size:0.9rem;">
+        {% for item in bulk_results %}
+            <li style="color:{% if item.ok %}var(--success){% else %}var(--danger){% endif %};">
+                <strong>Ticket #{{ item.id }}:</strong> {{ item.message }}
+            </li>
+        {% endfor %}
+    </ul>
+</div>
+{% endif %}
+
+<div class="card" style="margin-bottom:1rem;">
+    <form method="get" action="{% url 'ticket_queue' %}" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:0.75rem; align-items:end;">
+        <div>
+            <label style="font-size:0.8rem; font-weight:600; display:block; margin-bottom:0.25rem;">Search</label>
+            <input type="text" name="q" value="{{ filters.q }}" placeholder="Subject or description..." class="form-input">
+        </div>
+        <div>
+            <label style="font-size:0.8rem; font-weight:600; display:block; margin-bottom:0.25rem;">Status</label>
+            <select name="status" class="form-input">
+                <option value="">All statuses</option>
+                {% for code, label in status_choices %}
+                    <option value="{{ code }}" {% if filters.status == code %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label style="font-size:0.8rem; font-weight:600; display:block; margin-bottom:0.25rem;">Priority</label>
+            <select name="priority" class="form-input">
+                <option value="">All priorities</option>
+                {% for code, label in priority_choices %}
+                    <option value="{{ code }}" {% if filters.priority == code %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label style="font-size:0.8rem; font-weight:600; display:block; margin-bottom:0.25rem;">Category</label>
+            <select name="category" class="form-input">
+                <option value="">All categories</option>
+                {% for code, label in category_choices %}
+                    <option value="{{ code }}" {% if filters.category == code %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label style="font-size:0.8rem; font-weight:600; display:block; margin-bottom:0.25rem;">Assignee</label>
+            <select name="assignee" class="form-input">
+                <option value="">All assignees</option>
+                {% for u in staff_users %}
+                    <option value="{{ u.id }}" {% if filters.assignee == u.id|stringformat:"s" %}selected{% endif %}>{{ u.full_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label style="font-size:0.8rem; font-weight:600; display:block; margin-bottom:0.25rem;">Sort by</label>
+            <select name="sort" class="form-input">
+                <option value="-updated" {% if filters.sort == "-updated" %}selected{% endif %}>Last updated (newest)</option>
+                <option value="updated" {% if filters.sort == "updated" %}selected{% endif %}>Last updated (oldest)</option>
+                <option value="-created" {% if filters.sort == "-created" %}selected{% endif %}>Created (newest)</option>
+                <option value="created" {% if filters.sort == "created" %}selected{% endif %}>Created (oldest)</option>
+                <option value="priority" {% if filters.sort == "priority" %}selected{% endif %}>Priority (Urgent first)</option>
+                <option value="-priority" {% if filters.sort == "-priority" %}selected{% endif %}>Priority (Low first)</option>
+            </select>
+        </div>
+        {% if user.is_supervisor %}
+        <div>
+            <label style="font-size:0.8rem; font-weight:600; display:flex; align-items:center; gap:0.4rem; padding-bottom:0.5rem;">
+                <input type="checkbox" name="archived" value="1" {% if filters.archived == "1" %}checked{% endif %}>
+                Archived only
+            </label>
+        </div>
+        {% endif %}
+        <div style="display:flex; gap:0.5rem;">
+            <button type="submit" class="btn btn-primary">Apply</button>
+            <a href="{% url 'ticket_queue' %}" class="btn btn-outline">Reset</a>
+        </div>
+    </form>
+</div>
+
+<form method="post" action="{% url 'ticket_bulk_action' %}">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+
+    {% if user.is_supervisor and ticket_rows %}
+    <div class="card" style="margin-bottom:1rem; display:flex; flex-wrap:wrap; gap:0.75rem; align-items:center; justify-content:space-between;">
+        <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <strong style="font-size:0.875rem;">Bulk actions:</strong>
+            <select name="target_assignee" class="form-input" style="width:auto;">
+                <option value="">Choose assignee...</option>
+                {% for u in staff_users %}
+                    <option value="{{ u.id }}">{{ u.full_name }}</option>
+                {% endfor %}
+            </select>
+            <button type="submit" name="action" value="reassign" class="btn btn-outline btn-sm">
+                Bulk Reassign
+            </button>
+        </div>
+        <button type="submit" name="action" value="close" class="btn btn-danger btn-sm"
+                onclick="return confirm('Close all eligible selected tickets?');">
+            Bulk Close
+        </button>
+    </div>
+    {% endif %}
+
+    <div class="card" style="padding:0;">
+        {% if ticket_rows %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        {% if user.is_supervisor %}
+                        <th style="width:36px;">
+                            <input type="checkbox" aria-label="Select all"
+                                   onclick="document.querySelectorAll('.ticket-cb').forEach(cb => cb.checked = this.checked);">
+                        </th>
+                        {% endif %}
+                        <th>Ticket</th>
+                        <th>Status</th>
+                        <th>Priority</th>
+                        <th>SLA</th>
+                        <th>Assignee</th>
+                        <th>Updated</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in ticket_rows %}
+                    {% with t=row.ticket sla=row.sla %}
+                    <tr>
+                        {% if user.is_supervisor %}
+                        <td>
+                            <input type="checkbox" name="ticket_ids" value="{{ t.id }}" class="ticket-cb">
+                        </td>
+                        {% endif %}
+                        <td>
+                            <a href="{% url 'ticket_detail' t.id %}" style="font-weight:600; color:var(--primary); text-decoration:none;">
+                                #{{ t.id }} {{ t.subject }}
+                            </a>
+                            <div style="font-size:0.8rem; color:var(--muted);">
+                                {{ t.get_category_display }} &middot; {{ t.requester_name }}
+                            </div>
+                        </td>
+                        <td><span class="badge badge-muted">{{ t.get_status_display }}</span></td>
+                        <td>
+                            <span class="badge {% if t.priority == 'URGENT' %}badge-danger{% elif t.priority == 'HIGH' %}badge-warning{% else %}badge-muted{% endif %}">
+                                {{ t.get_priority_display }}
+                            </span>
+                        </td>
+                        <td>
+                            <span class="badge {% if sla.status == 'BREACHED' %}badge-danger{% elif sla.status == 'WARNING' %}badge-warning{% elif sla.status == 'MET' %}badge-success{% else %}badge-muted{% endif %}">
+                                {{ sla.status }}
+                            </span>
+                        </td>
+                        <td>
+                            {{ t.primary_assignee.full_name }}
+                            {% if t.collaborators.all %}
+                                <div style="font-size:0.75rem; color:var(--muted);">
+                                    +{{ t.collaborators.all|length }} collab{{ t.collaborators.all|length|pluralize }}
+                                </div>
+                            {% endif %}
+                        </td>
+                        <td style="font-size:0.8rem; color:var(--muted); white-space:nowrap;">
+                            {{ t.updated_at|date:"Y-m-d H:i" }} UTC
+                        </td>
+                    </tr>
+                    {% endwith %}
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div style="padding:2rem; text-align:center; color:var(--muted);">
+            No tickets match your current filters.
+        </div>
+        {% endif %}
+    </div>
+</form>
+
+{% if page_obj.paginator.num_pages > 1 %}
+<div style="display:flex; justify-content:space-between; align-items:center; margin-top:1rem; font-size:0.9rem;">
+    <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    <div style="display:flex; gap:0.5rem;">
+        {% if page_obj.has_previous %}
+            <a class="btn btn-outline btn-sm"
+               href="?{% if filter_query_string %}{{ filter_query_string }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">
+                Previous
+            </a>
+        {% endif %}
+        {% if page_obj.has_next %}
+            <a class="btn btn-outline btn-sm"
+               href="?{% if filter_query_string %}{{ filter_query_string }}&amp;{% endif %}page={{ page_obj.next_page_number }}">
+                Next
+            </a>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+{% endblock %}

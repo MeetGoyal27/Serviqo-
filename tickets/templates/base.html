@@ -73,6 +73,46 @@
             background: #fee2e2;
             color: #991b1b;
         }
+        .badge-warning {
+            background: #fef3c7;
+            color: #92400e;
+        }
+        .badge-success {
+            background: #dcfce7;
+            color: #166534;
+        }
+        .badge-muted {
+            background: #f1f5f9;
+            color: #475569;
+        }
+        .btn-danger {
+            background: var(--danger);
+            color: #ffffff;
+        }
+        .btn-danger:hover { background: #b91c1c; }
+        .btn-sm {
+            padding: 0.3rem 0.65rem;
+            font-size: 0.8rem;
+        }
+        .table-wrap { overflow-x: auto; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9rem;
+        }
+        th, td {
+            padding: 0.65rem 0.75rem;
+            border-bottom: 1px solid var(--border);
+            text-align: left;
+            vertical-align: top;
+        }
+        th {
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            color: var(--muted);
+            background: #f8fafc;
+        }
         .container {
             max-width: 1120px;
             margin: 1.5rem auto;
@@ -146,6 +186,8 @@
         <div class="nav-links">
             <a href="{% url 'dashboard' %}" class="brand">Serviqo</a>
             <a href="{% url 'dashboard' %}" class="nav-link">Dashboard</a>
+            <a href="{% url 'ticket_queue' %}" class="nav-link">Ticket Queue</a>
+            <a href="{% url 'ticket_create' %}" class="nav-link">New Ticket</a>
             <span class="nav-link" title="Active SLA alerts">
                 Alerts
                 {% if nav_alert_count %}

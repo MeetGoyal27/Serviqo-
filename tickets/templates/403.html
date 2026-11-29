@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Access Denied{% endblock %}
+
+{% block content %}
+<div class="card" style="max-width: 560px; margin: 3rem auto;">
+    <h1 style="margin-top: 0;">Access Denied (403)</h1>
+    <p style="color: var(--muted);">
+        You do not have permission to view or modify this ticket.
+    </p>
+    <a href="{% url 'ticket_queue' %}" class="btn btn-primary">Back to Ticket Queue</a>
+</div>
+{% endblock %}
