@@ -65,3 +65,17 @@ Decisions 2 through 5 added to `docs/decisions.md` so every rule has a documente
 ### What you corrected
 
 After comparing the options, I verified why a percentage-based warning window works better than a fixed 1-hour window when Urgent tickets only have a 1-hour target, and why `sla_cycle` avoids permanently hiding alerts after a ticket is reopened.
+
+## 4. Setting up Django and the core schema
+
+### Prompt
+
+> Let's scaffold the Django project using a single `config/` folder and one `tickets/` app, with a custom `User` model that logs in by email and stores the role directly on the user table. Set up `tickets/constants.py` with the rules we agreed on, create the core models (`User`, `Ticket`, `TicketCollaborator`, `Reply`, `TicketHistory`, `SLAAcknowledgement`), and add model tests to verify the constraints.
+
+### What you got
+
+A working Django 6.1 project in `.venv/` with `requirements.txt` and `.env.example`, `config/settings.py` configured for `dj-database-url` and WhiteNoise, centralized constants in `tickets/constants.py`, the six core models in `tickets/models.py`, initial migrations applied cleanly, and four model tests in `tickets/tests.py`.
+
+### What you corrected
+
+When running the initial test suite, the duplicate-record `IntegrityError` test failed on the following query because Django's `TestCase` wraps each test in an atomic block, and a caught `IntegrityError` leaves that block broken. I had the test updated to wrap the expected-failure inserts in `with transaction.atomic():` so the rollback stays isolated and the rest of the test can verify that a new `sla_cycle` still works. I also reviewed `TicketHistory` to make sure bulk `.update()` and `.delete()` calls on the queryset are blocked alongside single-row `save()` and `delete()`.

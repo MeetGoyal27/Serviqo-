@@ -2,7 +2,21 @@
 
 Answer each of these, in your own words, once the system has taken real shape.
 
-- What are the moving pieces, and how do they talk to each other?
-- Where does each piece run?
-- What is the request path for one representative user action, end to end?
-- What did you decide *not* to build, and why?
+- **What are the moving pieces, and how do they talk to each other?**
+
+  Serviqo is a single Django web application (`config/` for project configuration and `tickets/` for domain models, business rules, views, and templates) backed by a relational database (SQLite during local development, PostgreSQL in production via `dj-database-url`). Static assets are served by WhiteNoise in production without a separate CDN or asset server.
+
+- **Where does each piece run?**
+
+  - Locally: Django's development server runs inside a Python virtual environment (`.venv/`), talking to `db.sqlite3` on disk.
+  - Production (planned): Gunicorn serves the Django WSGI application on a free-tier PaaS host, connected to a managed PostgreSQL instance via `DATABASE_URL`.
+
+- **What is the request path for one representative user action, end to end?**
+
+  _To be filled in once the views and service layer are implemented._
+
+- **What did you decide *not* to build, and why?**
+
+  - No separate SPA frontend (React/Vue) or REST API layer, to keep the 12-hour scope focused on business rules, security, and tests.
+  - No customer-facing login portal: customers email the support address and staff log customer replies explicitly on the ticket, matching the two-role brief (`Supervisor` and `Agent`).
+  - No optional stretch features (canned responses, knowledge base, auto-routing, ticket merging) until all 10 required goals are complete and tested.
