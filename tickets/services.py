@@ -1,0 +1,513 @@
+"""Business rules, permissions, SLA clock math, and transactional mutations for Serviqo.
+
+All ticket state changes, permission checks, and immutable history logging
+flow through this module so rules are never duplicated or bypassed in views.
+"""
+
+from dataclasses import dataclass
+from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from tickets.constants import (
+    ALLOWED_STATUS_TRANSITIONS,
+    REOPEN_WINDOW,
+    SLA_TARGETS,
+    SLA_WARNING_REMAINING_RATIO,
+    SUPERVISOR_ONLY_TARGET_STATUSES,
+    HistoryEventType,
+    ReplyKind,
+    TicketStatus,
+)
+from tickets.models import (
+    Reply,
+    SLAAcknowledgement,
+    Ticket,
+    TicketCollaborator,
+    TicketHistory,
+)
+
+
+class BusinessRuleError(Exception):
+    """Raised when an action violates a domain lifecycle or validation rule."""
+
+
+@dataclass(frozen=True)
+class SLAState:
+    target_seconds: int
+    active_seconds: int
+    remaining_seconds: int
+    status: str  # OK, WARNING, BREACHED, PAUSED, MET
+    is_breached: bool
+    is_warning: bool
+    is_acknowledged: bool
+    needs_alert: bool
+
+
+# ---------------------------------------------------------------------------
+# Visibility & Authorization Helpers
+# ---------------------------------------------------------------------------
+
+
+def visible_tickets_qs(user, include_archived=False):
+    """Return the queryset of tickets the user is permitted to see."""
+    qs = Ticket.objects.all()
+    if not user.is_supervisor:
+        qs = qs.filter(
+            Q(primary_assignee=user) | Q(collaborator_links__user=user)
+        ).distinct()
+        # Agents never see archived tickets.
+        qs = qs.filter(is_archived=False)
+    elif not include_archived:
+        qs = qs.filter(is_archived=False)
+    return qs
+
+
+def can_view_ticket(user, ticket):
+    if ticket.is_archived:
+        return user.is_supervisor
+    if user.is_supervisor:
+        return True
+    if ticket.primary_assignee_id == user.id:
+        return True
+    return TicketCollaborator.objects.filter(ticket=ticket, user=user).exists()
+
+
+def can_edit_ticket(user, ticket):
+    return not ticket.is_archived and can_view_ticket(user, ticket)
+
+
+def can_reply_to_ticket(user, ticket):
+    return not ticket.is_archived and can_view_ticket(user, ticket)
+
+
+def can_reassign_ticket(user, ticket):
+    return user.is_supervisor and not ticket.is_archived
+
+
+def can_manage_collaborators(user, ticket):
+    if ticket.is_archived:
+        return False
+    return user.is_supervisor or ticket.primary_assignee_id == user.id
+
+
+def can_archive_or_restore(user):
+    return user.is_supervisor
+
+
+def can_acknowledge_alert(user, ticket):
+    if ticket.is_archived:
+        return False
+    return user.is_supervisor or ticket.primary_assignee_id == user.id
+
+
+def _require(condition, message):
+    if not condition:
+        raise PermissionDenied(message)
+
+
+# ---------------------------------------------------------------------------
+# SLA Clock Calculation
+# ---------------------------------------------------------------------------
+
+
+def compute_sla_state(ticket, now=None, acknowledged_cycles=None):
+    """Calculate active handling time, remaining time, and alert state.
+
+    Active time = (stop_time - sla_started_at) - total_pending_seconds.
+    While Pending, stop_time is pending_started_at so the clock is paused.
+    While Resolved/Closed, stop_time is resolved_at (or closed_at).
+    """
+    if now is None:
+        now = timezone.now()
+
+    target_seconds = int(SLA_TARGETS[ticket.priority].total_seconds())
+
+    if ticket.status in TicketStatus.DONE_STATUSES:
+        stop_time = ticket.resolved_at or ticket.closed_at or now
+    elif ticket.status == TicketStatus.PENDING and ticket.pending_started_at is not None:
+        stop_time = ticket.pending_started_at
+    else:
+        stop_time = now
+
+    elapsed = int((stop_time - ticket.sla_started_at).total_seconds())
+    active_seconds = max(0, elapsed - ticket.total_pending_seconds)
+    remaining_seconds = target_seconds - active_seconds
+
+    is_breached = active_seconds > target_seconds
+    warning_threshold = target_seconds * SLA_WARNING_REMAINING_RATIO
+    is_running = ticket.status in (TicketStatus.NEW, TicketStatus.OPEN)
+    is_warning = (not is_breached) and is_running and (remaining_seconds <= warning_threshold)
+
+    if ticket.status in TicketStatus.DONE_STATUSES:
+        status = "BREACHED" if is_breached else "MET"
+    elif ticket.status == TicketStatus.PENDING:
+        status = "BREACHED" if is_breached else "PAUSED"
+    elif is_breached:
+        status = "BREACHED"
+    elif is_warning:
+        status = "WARNING"
+    else:
+        status = "OK"
+
+    if acknowledged_cycles is not None:
+        is_acknowledged = (ticket.id, ticket.sla_cycle) in acknowledged_cycles
+    else:
+        is_acknowledged = SLAAcknowledgement.objects.filter(
+            ticket=ticket,
+            sla_cycle=ticket.sla_cycle,
+        ).exists()
+
+    needs_alert = (
+        not ticket.is_archived
+        and ticket.status in TicketStatus.ACTIVE_STATUSES
+        and (is_breached or is_warning)
+        and not is_acknowledged
+    )
+
+    return SLAState(
+        target_seconds=target_seconds,
+        active_seconds=active_seconds,
+        remaining_seconds=remaining_seconds,
+        status=status,
+        is_breached=is_breached,
+        is_warning=is_warning,
+        is_acknowledged=is_acknowledged,
+        needs_alert=needs_alert,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Transactional Mutations (each appends to TicketHistory)
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+def create_ticket(
+    *,
+    actor,
+    subject,
+    description,
+    requester_name,
+    requester_email,
+    priority,
+    category,
+    primary_assignee,
+    now=None,
+):
+    if now is None:
+        now = timezone.now()
+
+    if not actor.is_supervisor and primary_assignee.id != actor.id:
+        raise PermissionDenied("Agents may only assign newly created tickets to themselves.")
+
+    ticket = Ticket.objects.create(
+        subject=subject.strip(),
+        description=description.strip(),
+        requester_name=requester_name.strip(),
+        requester_email=requester_email.strip().lower(),
+        priority=priority,
+        category=category,
+        status=TicketStatus.NEW,
+        primary_assignee=primary_assignee,
+        created_by=actor,
+        sla_started_at=now,
+    )
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.CREATED,
+        new_value=TicketStatus.NEW,
+        note=f"Assigned to {primary_assignee.full_name}",
+    )
+    return ticket
+
+
+@transaction.atomic
+def update_ticket(
+    *,
+    ticket,
+    actor,
+    subject,
+    description,
+    requester_name,
+    requester_email,
+    priority,
+    category,
+):
+    _require(can_edit_ticket(actor, ticket), "You do not have permission to edit this ticket.")
+
+    changes = []
+    field_updates = {
+        "subject": subject.strip(),
+        "description": description.strip(),
+        "requester_name": requester_name.strip(),
+        "requester_email": requester_email.strip().lower(),
+        "priority": priority,
+        "category": category,
+    }
+    for field, new_val in field_updates.items():
+        old_val = getattr(ticket, field)
+        if old_val != new_val:
+            changes.append(field)
+            setattr(ticket, field, new_val)
+
+    if not changes:
+        return ticket
+
+    ticket.save()
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.EDITED,
+        new_value=", ".join(changes),
+        note=f"Updated fields: {', '.join(changes)}",
+    )
+    return ticket
+
+
+@transaction.atomic
+def change_ticket_status(*, ticket, actor, new_status, now=None):
+    if now is None:
+        now = timezone.now()
+
+    _require(can_edit_ticket(actor, ticket), "You do not have permission to update this ticket.")
+
+    old_status = ticket.status
+    if new_status == old_status:
+        raise BusinessRuleError(f"Ticket is already in {old_status} status.")
+
+    allowed_next = ALLOWED_STATUS_TRANSITIONS.get(old_status, set())
+    if new_status not in allowed_next:
+        raise BusinessRuleError(
+            f"Cannot transition from {old_status} to {new_status}."
+        )
+
+    if new_status in SUPERVISOR_ONLY_TARGET_STATUSES and not actor.is_supervisor:
+        raise PermissionDenied("Only a Supervisor can close a ticket.")
+
+    if old_status == TicketStatus.CLOSED and new_status == TicketStatus.OPEN:
+        if ticket.closed_at is None or (now - ticket.closed_at) > REOPEN_WINDOW:
+            raise BusinessRuleError(
+                "The 7-day reopen window has expired; this closed ticket cannot be reopened."
+            )
+
+    # Update SLA clock fields according to the transition.
+    if old_status == TicketStatus.PENDING and ticket.pending_started_at is not None:
+        paused_seconds = max(0, int((now - ticket.pending_started_at).total_seconds()))
+        ticket.total_pending_seconds += paused_seconds
+        ticket.pending_started_at = None
+
+    if new_status == TicketStatus.PENDING:
+        ticket.pending_started_at = now
+    elif new_status == TicketStatus.RESOLVED:
+        ticket.resolved_at = now
+    elif new_status == TicketStatus.CLOSED:
+        if ticket.resolved_at is None:
+            ticket.resolved_at = now
+        ticket.closed_at = now
+    elif old_status in TicketStatus.DONE_STATUSES and new_status == TicketStatus.OPEN:
+        # Reopening starts a fresh SLA cycle so future breaches trigger fresh alerts.
+        ticket.sla_cycle += 1
+        ticket.sla_started_at = now
+        ticket.pending_started_at = None
+        ticket.total_pending_seconds = 0
+        ticket.resolved_at = None
+        ticket.closed_at = None
+
+    ticket.status = new_status
+    ticket.save()
+
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.STATUS_CHANGED,
+        old_value=old_status,
+        new_value=new_status,
+    )
+    return ticket
+
+
+@transaction.atomic
+def reassign_ticket(*, ticket, actor, new_assignee):
+    _require(can_reassign_ticket(actor, ticket), "Only a Supervisor can reassign tickets.")
+
+    old_assignee = ticket.primary_assignee
+    if old_assignee.id == new_assignee.id:
+        raise BusinessRuleError("Ticket is already assigned to this user.")
+
+    # Primary assignee cannot also remain a collaborator.
+    TicketCollaborator.objects.filter(ticket=ticket, user=new_assignee).delete()
+
+    ticket.primary_assignee = new_assignee
+    ticket.save()
+
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.REASSIGNED,
+        old_value=old_assignee.full_name,
+        new_value=new_assignee.full_name,
+    )
+    return ticket
+
+
+@transaction.atomic
+def add_collaborator(*, ticket, actor, collaborator_user):
+    _require(
+        can_manage_collaborators(actor, ticket),
+        "Only a Supervisor or the primary assignee can manage collaborators.",
+    )
+
+    if collaborator_user.id == ticket.primary_assignee_id:
+        raise BusinessRuleError("The primary assignee cannot be added as a collaborator.")
+
+    try:
+        link = TicketCollaborator.objects.create(
+            ticket=ticket,
+            user=collaborator_user,
+            added_by=actor,
+        )
+    except IntegrityError as exc:
+        raise BusinessRuleError("This user is already a collaborator on this ticket.") from exc
+
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.COLLABORATOR_ADDED,
+        new_value=collaborator_user.full_name,
+    )
+    return link
+
+
+@transaction.atomic
+def remove_collaborator(*, ticket, actor, collaborator_user):
+    _require(
+        can_manage_collaborators(actor, ticket),
+        "Only a Supervisor or the primary assignee can manage collaborators.",
+    )
+
+    deleted_count, _ = TicketCollaborator.objects.filter(
+        ticket=ticket,
+        user=collaborator_user,
+    ).delete()
+    if deleted_count == 0:
+        raise BusinessRuleError("This user is not a collaborator on this ticket.")
+
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.COLLABORATOR_REMOVED,
+        old_value=collaborator_user.full_name,
+    )
+
+
+@transaction.atomic
+def add_reply(*, ticket, actor, kind, body, now=None):
+    if now is None:
+        now = timezone.now()
+
+    _require(can_reply_to_ticket(actor, ticket), "You do not have permission to reply to this ticket.")
+
+    cleaned_body = body.strip()
+    if not cleaned_body:
+        raise BusinessRuleError("Reply body cannot be empty.")
+
+    reply = Reply.objects.create(
+        ticket=ticket,
+        author=actor,
+        kind=kind,
+        body=cleaned_body,
+    )
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.REPLY_ADDED,
+        new_value=kind,
+    )
+
+    # A customer reply on a Pending ticket automatically returns it to Open and resumes SLA.
+    if kind == ReplyKind.CUSTOMER and ticket.status == TicketStatus.PENDING:
+        change_ticket_status(
+            ticket=ticket,
+            actor=actor,
+            new_status=TicketStatus.OPEN,
+            now=now,
+        )
+
+    return reply
+
+
+@transaction.atomic
+def archive_ticket(*, ticket, actor, now=None):
+    if now is None:
+        now = timezone.now()
+
+    _require(can_archive_or_restore(actor), "Only a Supervisor can archive tickets.")
+    if ticket.is_archived:
+        raise BusinessRuleError("Ticket is already archived.")
+
+    ticket.is_archived = True
+    ticket.archived_at = now
+    ticket.archived_by = actor
+    ticket.save()
+
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.ARCHIVED,
+        old_value="Active",
+        new_value="Archived",
+    )
+    return ticket
+
+
+@transaction.atomic
+def restore_ticket(*, ticket, actor):
+    _require(can_archive_or_restore(actor), "Only a Supervisor can restore tickets.")
+    if not ticket.is_archived:
+        raise BusinessRuleError("Ticket is not archived.")
+
+    ticket.is_archived = False
+    ticket.archived_at = None
+    ticket.archived_by = None
+    ticket.save()
+
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.RESTORED,
+        old_value="Archived",
+        new_value="Active",
+    )
+    return ticket
+
+
+@transaction.atomic
+def acknowledge_sla_alert(*, ticket, actor, now=None):
+    _require(
+        can_acknowledge_alert(actor, ticket),
+        "You can only acknowledge SLA alerts for tickets assigned to you.",
+    )
+
+    sla = compute_sla_state(ticket, now=now)
+    if not (sla.is_breached or sla.is_warning) or ticket.status not in TicketStatus.ACTIVE_STATUSES:
+        raise BusinessRuleError("This ticket does not currently have an active SLA alert.")
+
+    try:
+        ack = SLAAcknowledgement.objects.create(
+            ticket=ticket,
+            sla_cycle=ticket.sla_cycle,
+            acknowledged_by=actor,
+        )
+    except IntegrityError as exc:
+        raise BusinessRuleError("This SLA alert has already been acknowledged for the current cycle.") from exc
+
+    TicketHistory.objects.create(
+        ticket=ticket,
+        actor=actor,
+        event_type=HistoryEventType.ALERT_ACKNOWLEDGED,
+        new_value=f"Cycle {ticket.sla_cycle} ({sla.status})",
+    )
+    return ack

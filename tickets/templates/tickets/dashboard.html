@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h1 style="margin-top: 0;">Dashboard</h1>
+    <p style="color: var(--muted);">
+        Signed in as <strong>{{ user.full_name }}</strong> ({{ user.get_role_display }}).
+    </p>
+    <p>Visible tickets in your scope: <strong>{{ ticket_count }}</strong></p>
+</div>
+{% endblock %}

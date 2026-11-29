@@ -13,7 +13,7 @@ Answer each of these, in your own words, once the system has taken real shape.
 
 - **What is the request path for one representative user action, end to end?**
 
-  _To be filled in once the views and service layer are implemented._
+  When an agent logs a customer reply on a `Pending` ticket, the browser sends a CSRF-protected `POST` request to the Django view, which checks `@login_required` and delegates to `tickets.services.add_reply()`. Inside `@transaction.atomic`, `add_reply()` verifies ticket visibility, saves the `Reply` row, appends a `REPLY_ADDED` entry to `TicketHistory`, and then calls `change_ticket_status()` to move the ticket from `Pending` to `Open`, add the elapsed pause duration to `total_pending_seconds`, clear `pending_started_at`, and append a `STATUS_CHANGED` entry to `TicketHistory`. Everything commits together or rolls back on error, then the view redirects back to the ticket page.
 
 - **What did you decide *not* to build, and why?**
 

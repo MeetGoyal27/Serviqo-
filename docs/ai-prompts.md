@@ -70,12 +70,26 @@ After comparing the options, I verified why a percentage-based warning window wo
 
 ### Prompt
 
-> Let's scaffold the Django project using a single `config/` folder and one `tickets/` app, with a custom `User` model that logs in by email and stores the role directly on the user table. Set up `tickets/constants.py` with the rules we agreed on, create the core models (`User`, `Ticket`, `TicketCollaborator`, `Reply`, `TicketHistory`, `SLAAcknowledgement`), and add model tests to verify the constraints.
+> Now that the rules are settled, let's set up the Django project. Should we split this into multiple apps or keep a single app, and should we use Django's built-in User model with a profile table or a custom User model? Give me the trade-offs, and once we pick, scaffold the project, put all our constants in one file, and write the models and initial tests.
 
 ### What you got
 
-A working Django 6.1 project in `.venv/` with `requirements.txt` and `.env.example`, `config/settings.py` configured for `dj-database-url` and WhiteNoise, centralized constants in `tickets/constants.py`, the six core models in `tickets/models.py`, initial migrations applied cleanly, and four model tests in `tickets/tests.py`.
+Claude laid out the two options for both choices. I went with a single `tickets` app inside `config/` to avoid cross-app imports in a 12-hour project, and a custom `User` model with `email` as the login field and `role` directly on the table so every permission check avoids an extra join. It then created `.venv/`, `requirements.txt`, `.env.example`, `tickets/constants.py`, the six core models in `tickets/models.py`, the first migration, and four model tests.
 
 ### What you corrected
 
-When running the initial test suite, the duplicate-record `IntegrityError` test failed on the following query because Django's `TestCase` wraps each test in an atomic block, and a caught `IntegrityError` leaves that block broken. I had the test updated to wrap the expected-failure inserts in `with transaction.atomic():` so the rollback stays isolated and the rest of the test can verify that a new `sla_cycle` still works. I also reviewed `TicketHistory` to make sure bulk `.update()` and `.delete()` calls on the queryset are blocked alongside single-row `save()` and `delete()`.
+The first test run failed on `test_sla_acknowledgement_unique_per_cycle`. Because Django's `TestCase` wraps each test in an atomic transaction, catching an `IntegrityError` left the connection broken for the next assertion in the same test. I had the failing inserts wrapped in `with transaction.atomic():` so the rollback stayed isolated. I also checked `TicketHistory` to make sure bulk queryset `.update()` and `.delete()` calls were blocked, not just single-instance `save()` and `delete()`.
+
+## 5. Building the service layer and email authentication
+
+### Prompt
+
+> Before building any ticket pages, I want all business rules in a dedicated `tickets/services.py` module so views stay thin and rules cannot be bypassed. Implement the visibility filters, role checks, status transition rules, SLA clock pause/resume math, collaborator rules, and immutable history logging, along with email login and tests for every rule.
+
+### What you got
+
+`tickets/services.py` with role and visibility helpers, `compute_sla_state()` for calculating active handling time minus `Pending` pauses and the 20% warning threshold, and atomic mutation functions that append to `TicketHistory` inside the same database transaction. It also added email-based login, POST-only logout, a base layout with a live SLA alert badge in the navbar, and eight new tests (12 total passing).
+
+### What you corrected
+
+While reviewing `nav_alerts_context`, I checked that it loads `SLAAcknowledgement` records in a single query instead of querying inside the loop per ticket (to avoid an N+1 query on every page load). I also double-checked the reopen path in `change_ticket_status()` to confirm that reopening a `Closed` ticket resets the cycle clock and increments `sla_cycle` so a previous acknowledgement never hides a new breach.
