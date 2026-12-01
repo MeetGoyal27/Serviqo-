@@ -4,12 +4,14 @@ Fill this in and commit it. This is the first file we open.
 
 ## Links
 
-- **GitHub repository:** <to be added after pushing>
-- **Live application:** <to be added after deployment>
+- **GitHub repository:** https://github.com/MeetGoyal27/Serviqo-
+- **Live application:** https://serviqo-oz3i.onrender.com
 
 ## Notes for the reviewer
 
 Seeded with `python manage.py seed_demo` (3 staff accounts and 14 tickets across all statuses, priorities, collaborators, internal/customer replies, SLA warning/breach states, and 8 weeks of resolution history).
+
+Hosted on Render's free tier (Web Service + PostgreSQL). If the service has been idle, the first request may take 30 to 60 seconds to wake up before responding normally.
 
 ## Demo credentials
 
@@ -47,7 +49,7 @@ Mark each honestly. Partial is fine; say what is partial.
 
 ## How much time did you actually spend?
 
-_To be finalized after deployment._
+Approximately 12 hours across five focused sessions (planning, core implementation, manual cross-role verification, Render deployment, and documentation).
 
 ## What would you do next, with another 12 hours?
 

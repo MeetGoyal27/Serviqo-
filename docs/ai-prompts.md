@@ -163,3 +163,17 @@ This came straight from my own manual browser check across both roles rather tha
 ### What you corrected
 
 I double-checked that reopening from `Resolved` via a customer reply preserves the ticket's existing category, priority, primary assignee, and collaborators, and only updates the status and SLA cycle.
+
+## 11. Free-tier Render deployment and live dashboard verification
+
+### Prompt
+
+> All 10 goals, 20 tests, and docs are ready on `main`. Let's prepare the deployment config (`build.sh`, `render.yaml`, `collectstatic` check) step by step for Render + PostgreSQL, push to a public GitHub repo, verify that the seeded demo data renders accurately across all three role dashboards on the live URL, and finalize `SUBMISSION.md`.
+
+### What you got
+
+`build.sh` (installing requirements, running `collectstatic --no-input`, `migrate`, and the idempotent `seed_demo` command), `render.yaml` defining the `serviqo-db` PostgreSQL database and `serviqo` Gunicorn web service, and `RENDER_EXTERNAL_HOSTNAME` support in `config/settings.py`. After deploying to `https://serviqo-oz3i.onrender.com`, I signed in as Samira (Supervisor), Alex (Agent), and Blake (Agent + Collaborator) and cross-verified every KPI, status count, agent count, and 8-week chart bar against `seed_demo.py`.
+
+### What you corrected
+
+Developing on Windows meant `build.sh` was initially written with `CRLF` line endings, which would fail on Render's Linux bash runner. I normalized `build.sh` to `LF`, added `.gitattributes` (`*.sh text eol=lf`), and marked `build.sh` executable (`100755`) in Git before pushing. I also updated `SUBMISSION.md` with the Render free-tier wake-up note so reviewers know a slow first load is expected after idle time.

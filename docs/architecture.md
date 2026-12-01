@@ -9,7 +9,7 @@ Answer each of these, in your own words, once the system has taken real shape.
 - **Where does each piece run?**
 
   - Locally: Django's development server runs inside a Python virtual environment (`.venv/`), talking to `db.sqlite3` on disk.
-  - Production (planned): Gunicorn serves the Django WSGI application on a free-tier PaaS host, connected to a managed PostgreSQL instance via `DATABASE_URL`.
+  - Production: Deployed via `render.yaml` (Render Blueprint) as a free-tier Python web service (`serviqo`) running Gunicorn behind Render's TLS proxy, connected to a managed PostgreSQL instance (`serviqo-db`) via `DATABASE_URL`. During deploys, `build.sh` installs dependencies, runs `collectstatic`, applies migrations, and runs the idempotent `seed_demo` command, while `RENDER_EXTERNAL_HOSTNAME` automatically configures `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`.
 
 - **What is the request path for one representative user action, end to end?**
 
