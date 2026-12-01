@@ -135,3 +135,17 @@ An incremental verification loop across all five build stages, growing the test 
 ### What you corrected
 
 Each test run surfaced real issues early instead of at the end: the `transaction.atomic()` rollback behavior in `TestCase`, SQL `Case/When` ranking for priority sorting instead of alphabetical sorting, and the `datetime.timezone.utc` change in Django 6.1.
+
+## 9. Catching an ORM grouping bug during manual testing
+
+### Prompt
+
+> While testing the app manually in the browser as an Agent, I noticed the Dashboard showed `Closed: 1` while the Ticket Queue showed 3 closed tickets (and `Tickets by Agent` showed 5 total). As a Supervisor, the numbers matched. Figure out why the agent dashboard is undercounting `Closed` tickets, fix it, and add a regression test.
+
+### What you got
+
+Claude traced the issue to `Ticket.Meta.ordering = ["-updated_at", "-id"]`: calling `.values_list("status").annotate(total=Count("id"))` without clearing `.order_by()` caused Django to include `updated_at` and `id` in the SQL `GROUP BY` clause, so `dict(...)` overwrote repeated `("CLOSED", 1)` rows down to `1`. It updated `get_dashboard_metrics()` to clear `.order_by()` and materialize a clean ID-filtered queryset, and added a regression test in `tickets/tests.py` (all 19 tests passing).
+
+### What you corrected
+
+This came straight from my own manual browser check across both roles rather than automated tests alone, because the initial dashboard test only had one ticket per status. Adding multiple closed tickets to the regression test ensures the `GROUP BY` behavior stays covered.

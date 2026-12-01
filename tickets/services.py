@@ -662,7 +662,9 @@ def get_dashboard_metrics(user, now=None):
     if now is None:
         now = timezone.now()
 
-    base_qs = visible_tickets_qs(user)
+    # Materialize clean queryset without collaborator-join duplicates or Meta.ordering
+    # polluting GROUP BY clauses in aggregate queries.
+    base_qs = Ticket.objects.filter(id__in=visible_tickets_qs(user).values("id"))
     week_start = _utc_week_start(now)
 
     open_count = base_qs.filter(status=TicketStatus.OPEN).count()
@@ -689,9 +691,9 @@ def get_dashboard_metrics(user, now=None):
     )
     breached_count = sum(1 for t in active_tickets if compute_sla_state(t, now=now).is_breached)
 
-    # Breakdown by status
+    # Breakdown by status (clear default Meta.ordering so GROUP BY is strictly on status)
     status_counts_raw = dict(
-        base_qs.values_list("status").annotate(total=Count("id"))
+        base_qs.order_by().values_list("status").annotate(total=Count("id"))
     )
     total_tickets = sum(status_counts_raw.values())
     status_breakdown = [

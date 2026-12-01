@@ -602,6 +602,39 @@ class DashboardAndAlertsTests(TestCase):
         self.assertEqual(m_agent["pending_count"], 0)
         self.assertEqual(m_agent["resolved_this_week_count"], 1)
 
+        # Regression: multiple Closed tickets for an Agent must sum accurately in status_breakdown
+        for idx in range(2):
+            t_closed = create_ticket(
+                actor=self.supervisor,
+                subject=f"Closed ticket {idx}",
+                description="Done",
+                requester_name="Pat",
+                requester_email="pat@example.com",
+                priority=TicketPriority.LOW,
+                category=TicketCategory.OTHER,
+                primary_assignee=self.agent1,
+                now=self.now - timedelta(days=10 + idx),
+            )
+            change_ticket_status(
+                ticket=t_closed,
+                actor=self.agent1,
+                new_status=TicketStatus.OPEN,
+                now=self.now - timedelta(days=10 + idx),
+            )
+            change_ticket_status(
+                ticket=t_closed,
+                actor=self.supervisor,
+                new_status=TicketStatus.CLOSED,
+                now=self.now - timedelta(days=10 + idx),
+            )
+        resp_agent_after = self.client.get(reverse("dashboard"))
+        status_map = {
+            row["code"]: row["count"]
+            for row in resp_agent_after.context["metrics"]["status_breakdown"]
+        }
+        self.assertEqual(status_map[TicketStatus.CLOSED], 2)
+        self.assertEqual(resp_agent_after.context["metrics"]["total_tickets"], 4)
+
     def test_sla_alerts_page_and_acknowledgement_permissions(self):
         # Collaborator (agent2) sees the alert in /alerts/ but cannot acknowledge it
         self.client.force_login(self.agent2)
