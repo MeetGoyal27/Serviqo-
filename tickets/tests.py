@@ -294,6 +294,50 @@ class ServiceLayerTests(TestCase):
         self.assertEqual(sla_warn.status, "WARNING")
         self.assertTrue(sla_warn.needs_alert)
 
+    def test_customer_reply_reopens_resolved_but_not_closed(self):
+        change_ticket_status(
+            ticket=self.ticket,
+            actor=self.agent1,
+            new_status=TicketStatus.OPEN,
+            now=self.t0 + timedelta(minutes=10),
+        )
+        change_ticket_status(
+            ticket=self.ticket,
+            actor=self.agent1,
+            new_status=TicketStatus.RESOLVED,
+            now=self.t0 + timedelta(minutes=30),
+        )
+        self.assertEqual(self.ticket.sla_cycle, 1)
+
+        # Customer reply on Resolved automatically reopens to Open and increments sla_cycle
+        add_reply(
+            ticket=self.ticket,
+            actor=self.agent1,
+            kind=ReplyKind.CUSTOMER,
+            body="Still seeing the error after clearing cache.",
+            now=self.t0 + timedelta(hours=1),
+        )
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.status, TicketStatus.OPEN)
+        self.assertEqual(self.ticket.sla_cycle, 2)
+
+        # Customer reply on Closed does NOT auto-reopen
+        change_ticket_status(
+            ticket=self.ticket,
+            actor=self.supervisor,
+            new_status=TicketStatus.CLOSED,
+            now=self.t0 + timedelta(hours=2),
+        )
+        add_reply(
+            ticket=self.ticket,
+            actor=self.agent1,
+            kind=ReplyKind.CUSTOMER,
+            body="Thanks for the help!",
+            now=self.t0 + timedelta(hours=3),
+        )
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.status, TicketStatus.CLOSED)
+
     def test_reopen_window_and_sla_cycle_alert_reappearance(self):
         change_ticket_status(
             ticket=self.ticket,

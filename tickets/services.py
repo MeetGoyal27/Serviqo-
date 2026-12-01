@@ -431,8 +431,12 @@ def add_reply(*, ticket, actor, kind, body, now=None):
         new_value=kind,
     )
 
-    # A customer reply on a Pending ticket automatically returns it to Open and resumes SLA.
-    if kind == ReplyKind.CUSTOMER and ticket.status == TicketStatus.PENDING:
+    # A customer reply on a Pending or Resolved ticket automatically returns it to Open.
+    # For Pending, this resumes the paused SLA clock; for Resolved, it starts a new SLA cycle.
+    if kind == ReplyKind.CUSTOMER and ticket.status in (
+        TicketStatus.PENDING,
+        TicketStatus.RESOLVED,
+    ):
         change_ticket_status(
             ticket=ticket,
             actor=actor,

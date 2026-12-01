@@ -18,8 +18,8 @@ Authentication and roles first, since every other feature depends on who the use
 
 ## What did you estimate versus what it actually took?
 
-_To be filled in as the work progresses._
+The 12-hour estimate across five sessions held up closely. Having all business rules in `tickets/constants.py` and `tickets/services.py` made the queue, bulk actions, CSV export, dashboard, and alerts views straightforward to wire up. Manual browser testing across both roles took a little extra time, which paid off by catching a Django `GROUP BY` aggregation bug on the agent dashboard and refining how customer replies reopen `Resolved` tickets.
 
 ## What did you cut when you ran short?
 
-_To be filled in as the work progresses._
+I deliberately left out all optional stretch features (canned responses, customer satisfaction ratings, public status page, tags, knowledge base, auto-routing, ticket merging, and daily email digests) so the 10 required goals could be built cleanly, tested end-to-end, and documented properly within the budget.

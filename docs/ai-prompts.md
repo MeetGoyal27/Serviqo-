@@ -149,3 +149,17 @@ Claude traced the issue to `Ticket.Meta.ordering = ["-updated_at", "-id"]`: call
 ### What you corrected
 
 This came straight from my own manual browser check across both roles rather than automated tests alone, because the initial dashboard test only had one ticket per status. Adding multiple closed tickets to the regression test ensures the `GROUP BY` behavior stays covered.
+
+## 10. Revisiting customer replies on Resolved tickets
+
+### Prompt
+
+> Looking back at our customer-reply rule, right now a `Customer reply` only auto-moves `Pending` to `Open`. In a real support queue, if a customer replies to a `Resolved` ticket saying the issue is still happening, shouldn't it also reopen to `Open` automatically (while keeping `Closed` locked to the 7-day reopen rule)? Update `add_reply()`, add a test, and record this as a reversed decision.
+
+### What you got
+
+`add_reply()` in `tickets/services.py` now transitions both `Pending` and `Resolved` tickets to `Open` when a `Customer reply` is logged (starting a fresh `sla_cycle` when reopening from `Resolved`), while `Closed` tickets remain locked unless explicitly reopened within the 7-day window. A new test in `tickets/tests.py` verifies both cases, and Decision 5 in `docs/decisions.md` now includes the `Later reversed:` entry.
+
+### What you corrected
+
+I double-checked that reopening from `Resolved` via a customer reply preserves the ticket's existing category, priority, primary assignee, and collaborators, and only updates the status and SLA cycle.
